@@ -1,0 +1,30 @@
+# cargo-deny: run `cargo deny check` locally; CI runs it on every PR.
+
+[graph]
+targets = ["x86_64-unknown-linux-gnu", "thumbv6m-none-eabi", "riscv32imc-unknown-none-elf"]
+
+[advisories]
+version = 2
+yanked = "deny"
+
+[licenses]
+version = 2
+allow = [
+  "MIT",
+  "Apache-2.0",
+  "Apache-2.0 WITH LLVM-exception",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+  "ISC",
+  "Unicode-3.0",
+  "Zlib",
+  "CDLA-Permissive-2.0",
+]
+
+[bans]
+multiple-versions = "allow"
+wildcards = "deny"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

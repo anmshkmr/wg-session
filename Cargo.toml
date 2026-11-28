@@ -1,0 +1,20 @@
+[package]
+name = "wg-session"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "MIT"
+repository = "https://github.com/anmshkmr/wg-session"
+readme = "README.md"
+keywords = ["wireguard", "no-std", "sans-io", "embedded", "vpn"]
+categories = ["network-programming", "embedded", "no-std::no-alloc"]
+description = "Sessions on demand for plain WireGuard on top of wirefeather: handshakes only with peers that have traffic, allowed-IP checks, stall reports. no_std, allocation-free, sans-I/O."
+
+[features]
+default = ["fast-curve25519"]
+# wirefeather's precomputed Curve25519 tables: faster handshakes, more flash.
+fast-curve25519 = ["wirefeather/fast-curve25519"]
+
+[dependencies]
+wirefeather = { version = "0.3", default-features = false }
+heapless = "0.9"
