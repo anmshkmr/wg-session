@@ -54,7 +54,7 @@
 //! them until the call returns, so the shell can wait for room for each.
 //!
 //! [`tai64n`] encodes the handshake timestamp; feature `testing` adds
-//! [`testing`], helpers for tests with real handshakes between nodes.
+//! `wg_session::testing`, helpers for tests with real handshakes between nodes.
 
 #![cfg_attr(not(test), no_std)]
 
