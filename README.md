@@ -14,6 +14,9 @@ peers wants it, and takes the second as a type parameter:
   (a packet we tried to send it, or one it sent us) in the last 10 s. Only then
   are handshakes started and sessions rekeyed; an idle session lapses, and the
   next packet starts a new one. Peers can always start a handshake with us.
+- **Both ends can be `wg-session`.** Only the end that started a session rekeys
+  it on time (as in WireGuard), and the end with the larger key holds back 2.5 s
+  when both start at once, so their handshakes don't cross and cancel out.
 - **No held packets.** A packet for a peer without a session is refused
   (`Sent::NoSession`) and starts the handshake; the application's own retry
   carries the data. No packet buffers to size.
@@ -31,6 +34,17 @@ It never touches a socket, clock or random number generator: you pass the time,
 a growing TAI64N timestamp and randomness in, and get what to send and deliver
 back through a callback. `next_deadline()` says when to call `poll()` next, so
 an async task can sleep until then.
+
+Also in the crate:
+
+- **`staged::Staged`** holds the messages one call emits (up to `1 + 2 × PEERS`)
+  so an async shell can send them afterwards, waiting for room for each, instead
+  of dropping what a non-blocking socket won't queue.
+- **`tai64n(unix_secs, nanos)`** encodes the handshake timestamp. Making it keep
+  growing across restarts (a flash counter, a boot count) stays yours.
+- **Feature `testing`**: `wg_session::testing`, deterministic randomness, keys
+  from a seed, and `Sessions` nodes that pass messages to each other by hand,
+  for tests with real handshakes.
 
 ```rust
 use wg_session::{Allowed, Out, Sent, Sessions, message_len};

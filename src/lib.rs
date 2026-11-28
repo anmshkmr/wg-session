@@ -12,6 +12,14 @@
 //!   [`IN_USE_FOR_MS`]. Only then do we start handshakes and rekeys with it;
 //!   an idle session lapses after 3 minutes, and the next packet starts a
 //!   new one. The peer can always start one with us.
+//! - **Two ends that both want a session don't cross** (two wg-session
+//!   nodes, say): crossed initiations cancel out in wirefeather, and its
+//!   retries have no jitter, so in step they'd cross for ever. So, as in
+//!   WireGuard, only the end that initiated a session rekeys it on time
+//!   (the other starts one only once it's gone); and the end with the
+//!   larger public key holds back its initiations for 2.5 s when it starts
+//!   without a session and after the peer's initiation, so the other's
+//!   handshake goes first and their retries stay apart.
 //! - **No held packets** (as tailfeather's `set_initiate_on_demand`): a
 //!   packet for a peer with no session yet is refused ([`Sent::NoSession`])
 //!   and marks the peer in use, so the handshake starts on the next
@@ -42,7 +50,11 @@
 //! A shell should be ready to send a burst: one `send`, `receive` or `poll`
 //! and the `poll` after it can emit up to `1 + 2 × PEERS` datagrams (the
 //! event's own, then a handshake and a timer message per peer). A
-//! non-blocking socket that queues fewer will drop some.
+//! non-blocking socket that queues fewer will drop some; [`staged`] holds
+//! them until the call returns, so the shell can wait for room for each.
+//!
+//! [`tai64n`] encodes the handshake timestamp; feature `testing` adds
+//! [`testing`], helpers for tests with real handshakes between nodes.
 
 #![cfg_attr(not(test), no_std)]
 
@@ -50,12 +62,39 @@ use wirefeather::{Action, PeerId};
 
 pub use wirefeather::{Error, MAX_DATAGRAM_LEN, Rng, Tai64n};
 
+pub mod staged;
+#[cfg(feature = "testing")]
+pub mod testing;
+
+/// The handshake timestamp (TAI64N, whitepaper §5.1) for a time counted
+/// from the Unix epoch: 8 bytes big-endian seconds from TAI64's label for
+/// 1970 (`2^62 + 10`, as every WireGuard does), then 4 bytes big-endian
+/// nanoseconds with the low 24 bits cleared (§5.1 allows it; Linux does
+/// it, so the value doesn't leak a precise clock).
+///
+/// A peer accepts a handshake only if its timestamp is later than the last
+/// it accepted from us, and never compares it with a real clock: the time
+/// needn't be real, only always growing, across restarts too. How to make
+/// it grow (a counter in flash, a boot count) is the application's.
+pub fn tai64n(unix_secs: u64, nanos: u32) -> Tai64n {
+    const UNIX_LABEL: u64 = (1 << 62) + 10;
+    let mut t = [0u8; 12];
+    t[..8].copy_from_slice(&UNIX_LABEL.saturating_add(unix_secs).to_be_bytes());
+    t[8..].copy_from_slice(&((nanos % 1_000_000_000) & !0x00ff_ffff).to_be_bytes());
+    t
+}
+
 /// A peer counts as in use this long after its last traffic.
 pub const IN_USE_FOR_MS: u64 = 10_000;
 
 /// How long handshakes go unanswered before a peer is reported stalled
 /// (wirefeather's `REKEY_ATTEMPT_TIME`).
 const STALL_AFTER_MS: u64 = wirefeather::timers::REKEY_ATTEMPT_TIME_MS;
+
+/// How long the end with the larger key holds back its initiations, so
+/// two ends that start at once don't cross: half the retry interval, so
+/// the two ends' retries also stay that far apart.
+const HOLD_MS: u64 = wirefeather::timers::REKEY_TIMEOUT_MS / 2;
 
 /// The longest [`Sessions::next_deadline`] asks the caller to wait:
 /// wirefeather's timers are checked this often.
@@ -172,6 +211,16 @@ struct Peer<E> {
     /// peer stops being in use.
     /// Restarted on each report, so reports repeat every 90 s.
     trying_since_ms: Option<u64>,
+    /// The newest session came from the peer's initiation (we answered).
+    /// Then the peer rekeys it on time, not us: WireGuard rekeys after
+    /// `REKEY_AFTER_TIME` only as the initiator, so two ends with traffic
+    /// don't both start a handshake at 120 s and cross.
+    responder: bool,
+    /// We hold back our initiations until then (we're the end with the
+    /// larger key, and are just starting, or the peer just initiated).
+    /// Crossed initiations cancel out in wirefeather: each end answers the
+    /// other's and drops its own, so neither answer finds its handshake.
+    hold_until_ms: Option<u64>,
 }
 
 /// Up to `PEERS` WireGuard peers, reached at `E`, with sessions on demand;
@@ -181,6 +230,12 @@ pub struct Sessions<E, const PEERS: usize, const OUT: usize> {
     peers: heapless::Vec<Peer<E>, PEERS>,
     out: [u8; OUT],
     pub counts: Counts,
+}
+
+/// Whether we're the end that holds back (the larger key): a fixed order
+/// both ends agree on.
+fn follows(us: &Key, peer: &Key) -> bool {
+    us > peer
 }
 
 /// Where a wirefeather peer is, and its key.
@@ -232,6 +287,8 @@ impl<E: Copy + PartialEq, const PEERS: usize, const OUT: usize> Sessions<E, PEER
             last_traffic_ms: None,
             initiating: false,
             trying_since_ms: None,
+            responder: false,
+            hold_until_ms: None,
         });
         Ok(())
     }
@@ -333,8 +390,22 @@ impl<E: Copy + PartialEq, const PEERS: usize, const OUT: usize> Sessions<E, PEER
             Ok(Action::Receive { .. } | Action::Authenticated { .. }) => true,
             _ => false,
         };
-        if answered && let Some(p) = self.peers.iter_mut().find(|p| p.key == peer.key) {
-            p.trying_since_ms = None;
+        if let Some(p) = self.peers.iter_mut().find(|p| p.key == peer.key) {
+            if answered {
+                p.trying_since_ms = None;
+            }
+            if let Ok(Action::Send { .. }) = result {
+                match message.first() {
+                    Some(&wirefeather::messages::TYPE_INITIATION) => {
+                        p.responder = true;
+                        if follows(&self.wg.public_key(), &p.key) {
+                            p.hold_until_ms = Some(now_ms + HOLD_MS);
+                        }
+                    }
+                    Some(&wirefeather::messages::TYPE_RESPONSE) => p.responder = false,
+                    _ => {}
+                }
+            }
         }
         match result {
             // A handshake reply, or the keepalive that confirms a session.
@@ -368,7 +439,13 @@ impl<E: Copy + PartialEq, const PEERS: usize, const OUT: usize> Sessions<E, PEER
     pub fn next_deadline(&self, now_ms: u64) -> u64 {
         self.peers
             .iter()
-            .filter_map(|p| p.last_traffic_ms.map(|t| t + IN_USE_FOR_MS))
+            .flat_map(|p| {
+                [
+                    p.last_traffic_ms.map(|t| t + IN_USE_FOR_MS),
+                    p.hold_until_ms,
+                ]
+            })
+            .flatten()
             .filter(|&t| t > now_ms)
             .fold(now_ms + MAX_POLL_INTERVAL_MS, u64::min)
     }
@@ -395,9 +472,22 @@ impl<E: Copy + PartialEq, const PEERS: usize, const OUT: usize> Sessions<E, PEER
             let Some(id) = wg.peer_by_public_key(&p.key) else {
                 continue;
             };
-            let wanted = p
+            let in_use = p
                 .last_traffic_ms
                 .is_some_and(|t| now_ms.saturating_sub(t) < IN_USE_FOR_MS);
+            // As the responder of a working session, leave its rekey to
+            // the peer; start one only once it's gone.
+            let connected = wg.is_connected(id, now);
+            let mut wanted = in_use && !(p.responder && connected);
+            // Starting without a session, the end with the larger key
+            // waits, so the other's handshake goes first.
+            if wanted && !p.initiating && !connected && follows(&wg.public_key(), &p.key) {
+                p.hold_until_ms.get_or_insert(now_ms + HOLD_MS);
+            }
+            if p.hold_until_ms.is_some_and(|h| now_ms >= h) {
+                p.hold_until_ms = None;
+            }
+            wanted &= p.hold_until_ms.is_none();
             if wanted != p.initiating {
                 let _ = wg.set_initiating(id, wanted);
                 p.initiating = wanted;
@@ -455,6 +545,26 @@ impl<E: Copy + PartialEq, const PEERS: usize, const OUT: usize> Sessions<E, PEER
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tai64n_is_big_endian_from_the_unix_label() {
+        let t = tai64n(1_795_203_802, 123_456_789);
+        assert_eq!(
+            t[..8],
+            (0x4000_0000_0000_000a_u64 + 1_795_203_802).to_be_bytes()
+        );
+        assert_eq!(
+            u32::from_be_bytes(t[8..].try_into().unwrap()),
+            123_456_789 & !0x00ff_ffff,
+            "low 24 bits of the nanoseconds cleared"
+        );
+    }
+
+    #[test]
+    fn tai64n_orders_by_time() {
+        assert!(tai64n(100, 999_999_999) < tai64n(101, 0));
+        assert!(tai64n(100, 0) < tai64n(100, 500_000_000));
+    }
 
     #[test]
     fn allowed_prefixes() {

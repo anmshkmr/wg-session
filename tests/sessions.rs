@@ -1,158 +1,30 @@
 //! Two or three `Sessions` talking directly: real WireGuard handshakes and
-//! encryption (wirefeather), messages carried by hand.
+//! encryption (wirefeather), messages carried by hand (`wg_session::testing`).
 
-use wg_session::{Allowed, Key, Out, Rng, Sent, Sessions, Tai64n, message_len};
+use wg_session::testing::{self, TestRng, settle};
+use wg_session::{Allowed, Key, Sent, message_len};
 
 const MTU: usize = 1280;
-type S = Sessions<u8, 4, { message_len(MTU) }>;
-
-/// Deterministic randomness, so runs repeat exactly.
-struct TestRng(u64);
-
-impl Rng for TestRng {
-    fn fill_bytes(&mut self, dest: &mut [u8]) {
-        for b in dest {
-            self.0 ^= self.0 << 13;
-            self.0 ^= self.0 >> 7;
-            self.0 ^= self.0 << 17;
-            *b = self.0 as u8;
-        }
-    }
-}
-
-/// A growing TAI64N timestamp from the time.
-fn stamp(now_ms: u64) -> Tai64n {
-    let mut t = [0u8; 12];
-    t[..8].copy_from_slice(&((1u64 << 62) + now_ms / 1000).to_be_bytes());
-    t[8..].copy_from_slice(&(((now_ms % 1000) * 1_000_000) as u32).to_be_bytes());
-    t
-}
-
-/// A node at endpoint `at`, with its own address and its peers' outbox.
-struct Node {
-    at: u8,
-    key: Key,
-    addr: [u8; 16],
-    s: S,
-    outbox: Vec<(u8, Vec<u8>)>,
-    delivered: Vec<Vec<u8>>,
-    stalls: Vec<u8>,
-}
-
-fn private(seed: u8) -> [u8; 32] {
-    let mut k = [0u8; 32];
-    k[8] = seed;
-    k[9] = 0x5A;
-    k
-}
+type Node = testing::Node<4, { message_len(MTU) }>;
 
 fn node(at: u8) -> Node {
-    let s = S::new(private(at));
-    let mut addr = [0u8; 16];
-    addr[0] = 0xfd;
-    addr[15] = at;
-    Node {
-        at,
-        key: s.public_key(),
-        addr,
-        s,
-        outbox: Vec::new(),
-        delivered: Vec::new(),
-        stalls: Vec::new(),
-    }
+    Node::new(at)
 }
 
 fn introduce(a: &mut Node, b: &Node) {
-    a.s.set_peer(b.key, None, b.at, Allowed::v6_host(b.addr))
-        .unwrap();
+    a.introduce(b);
 }
 
 fn packet(src: [u8; 16], dst: [u8; 16], payload: &[u8]) -> Vec<u8> {
-    let mut p = vec![0u8; 40];
-    p[0] = 0x60;
-    p[4..6].copy_from_slice(&(payload.len() as u16).to_be_bytes());
-    p[6] = 17;
-    p[8..24].copy_from_slice(&src);
-    p[24..40].copy_from_slice(&dst);
-    p.extend_from_slice(payload);
-    p
-}
-
-fn handler<'a>(
-    outbox: &'a mut Vec<(u8, Vec<u8>)>,
-    delivered: &'a mut Vec<Vec<u8>>,
-    stalls: &'a mut Vec<u8>,
-) -> impl FnMut(Out<u8>) + 'a {
-    move |o| match o {
-        Out::Send { to, data } => outbox.push((to, data.to_vec())),
-        Out::Deliver { packet, .. } => delivered.push(packet.to_vec()),
-        Out::Stalled { at, .. } => stalls.push(at),
-    }
-}
-
-/// Polls everyone and carries messages until nothing moves. `lost` lists
-/// endpoints whose incoming messages vanish.
-fn settle(nodes: &mut [Node], now_ms: u64, rng: &mut TestRng, lost: &[u8]) {
-    loop {
-        for n in nodes.iter_mut() {
-            let Node {
-                s,
-                outbox,
-                delivered,
-                stalls,
-                ..
-            } = n;
-            s.poll(
-                now_ms,
-                &stamp(now_ms),
-                rng,
-                handler(outbox, delivered, stalls),
-            );
-        }
-        let mut moved = false;
-        for i in 0..nodes.len() {
-            let from = nodes[i].at;
-            for (to, msg) in std::mem::take(&mut nodes[i].outbox) {
-                moved = true;
-                if lost.contains(&to) {
-                    continue;
-                }
-                let Some(n) = nodes.iter_mut().find(|n| n.at == to) else {
-                    continue;
-                };
-                let Node {
-                    s,
-                    outbox,
-                    delivered,
-                    stalls,
-                    ..
-                } = n;
-                s.receive(from, &msg, now_ms, rng, handler(outbox, delivered, stalls));
-            }
-        }
-        if !moved {
-            return;
-        }
-    }
+    testing::ipv6_packet(src, dst, payload)
 }
 
 fn send(n: &mut Node, to: &Key, p: &[u8], now_ms: u64) -> Sent {
-    let Node {
-        s,
-        outbox,
-        delivered,
-        stalls,
-        ..
-    } = n;
-    s.send(to, p, now_ms, handler(outbox, delivered, stalls))
+    n.send(to, p, now_ms)
 }
 
 fn pair() -> (Vec<Node>, TestRng) {
-    let mut a = node(1);
-    let mut b = node(2);
-    introduce(&mut a, &b);
-    introduce(&mut b, &a);
-    (vec![a, b], TestRng(0x2545_F491_4F6C_DD1D))
+    testing::pair()
 }
 
 #[test]
@@ -261,23 +133,9 @@ fn messages_from_unknown_endpoints_are_ignored() {
     let p = packet(c.addr, n[1].addr, b"let me in");
     let b_key = n[1].key;
     send(&mut c, &b_key, &p, 0);
-    let Node {
-        s,
-        outbox,
-        delivered,
-        stalls,
-        ..
-    } = &mut c;
-    s.poll(0, &stamp(0), &mut rng, handler(outbox, delivered, stalls));
+    c.poll(0, &mut rng);
     for (_, msg) in c.outbox.drain(..) {
-        let Node {
-            s,
-            outbox,
-            delivered,
-            stalls,
-            ..
-        } = &mut n[1];
-        s.receive(3, &msg, 0, &mut rng, handler(outbox, delivered, stalls));
+        n[1].receive(3, &msg, 0, &mut rng);
     }
     assert!(n[1].outbox.is_empty() && n[1].delivered.is_empty());
 }
@@ -428,4 +286,83 @@ fn a_failing_rekey_stalls_90_s_after_its_first_initiation() {
         vec![first_try + 90_000, first_try + 180_000, first_try + 270_000],
         "from the first unanswered rekey, then every 90 s"
     );
+}
+
+/// Both ends wg-session, delivered in lock step (100 ms steps). Each end
+/// sends a packet a second in its own phase (`None`: never). Returns the
+/// steps with no session outside the start, an outage and the retry after
+/// it, and the handshakes each end sent.
+fn both_ends(
+    a: Option<u64>,
+    b: Option<u64>,
+    outage: Option<(u64, u64)>,
+    until: u64,
+) -> (u32, (u32, u32)) {
+    let (mut n, mut rng) = pair();
+    let (a_key, b_key) = (n[0].key, n[1].key);
+    let ab = packet(n[0].addr, n[1].addr, b"a");
+    let ba = packet(n[1].addr, n[0].addr, b"b");
+    let mut down = 0;
+    for t in (0..until).step_by(100) {
+        let phase = Some(t / 100 % 10);
+        if phase == a {
+            send(&mut n[0], &b_key, &ab, t);
+        }
+        if phase == b {
+            send(&mut n[1], &a_key, &ba, t);
+        }
+        let lost: &[u8] = match outage {
+            Some((s, e)) if (s..e).contains(&t) => &[1, 2],
+            _ => &[],
+        };
+        settle(&mut n, t, &mut rng, lost);
+        // A start held back 2.5 s, then 5 s of retry after an outage.
+        let excused = t < 4_000 || outage.is_some_and(|(s, e)| (s..e + 6_000).contains(&t));
+        let up = n[0].s.is_connected(&b_key, t) || n[1].s.is_connected(&a_key, t);
+        if !up && !excused {
+            down += 1;
+        }
+    }
+    let hs = (n[0].s.counts.handshakes_sent, n[1].s.counts.handshakes_sent);
+    (down, hs)
+}
+
+#[test]
+fn two_ends_with_traffic_rekey_once_not_crossing() {
+    // Both send, in the same step. Before: both rekeyed at 120 s, the
+    // handshakes crossed and cancelled out, and from 180 s nothing worked.
+    let (down, (a, b)) = both_ends(Some(0), Some(0), None, 600_000);
+    assert_eq!(down, 0, "a session all along");
+    assert_eq!(
+        a + b,
+        5,
+        "one handshake at the start and one per 2 min: {a} + {b}"
+    );
+}
+
+#[test]
+fn two_ends_keep_a_session_however_their_traffic_falls() {
+    let mut bad = Vec::new();
+    for a in [None, Some(0), Some(3)] {
+        for b in [None, Some(0), Some(3), Some(7)] {
+            if a.is_none() && b.is_none() {
+                continue;
+            }
+            for outage in [
+                None,
+                Some((30_000, 130_000)),
+                Some((100_000, 400_000)),
+                Some((200_000, 205_000)),
+            ] {
+                let (down, (ha, hb)) = both_ends(a, b, outage, 800_000);
+                // During an outage, retries every 5 s from each end that
+                // wants a session (both, once the old one has expired).
+                let budget = 12 + outage.map_or(0, |(s, e)| 2 * (e - s) / 5_000) as u32;
+                if down > 0 || ha + hb > budget {
+                    bad.push((a, b, outage, down, (ha, hb)));
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{bad:?}");
 }

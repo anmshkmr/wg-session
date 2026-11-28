@@ -14,7 +14,16 @@ description = "Sessions on demand for plain WireGuard on top of wirefeather: han
 default = ["fast-curve25519"]
 # wirefeather's precomputed Curve25519 tables: faster handshakes, more flash.
 fast-curve25519 = ["wirefeather/fast-curve25519"]
+# Test helpers (`wg_session::testing`); needs std.
+testing = []
 
 [dependencies]
 wirefeather = { version = "0.3", default-features = false }
 heapless = "0.9"
+
+[dev-dependencies]
+# Our own tests use `testing`.
+wg-session = { path = ".", default-features = false, features = ["testing"] }
+
+[package.metadata.docs.rs]
+features = ["testing"]

@@ -304,6 +304,7 @@ name = "wg-session"
 version = "0.1.0"
 dependencies = [
  "heapless",
+ "wg-session",
  "wirefeather",
 ]
 
