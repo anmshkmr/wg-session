@@ -9,6 +9,8 @@ readme = "README.md"
 keywords = ["wireguard", "no-std", "sans-io", "embedded", "vpn"]
 categories = ["network-programming", "embedded", "no-std::no-alloc"]
 description = "Sessions on demand for plain WireGuard on top of wirefeather: handshakes only with peers that have traffic, allowed-IP checks, stall reports. no_std, allocation-free, sans-I/O."
+# Only the crate itself goes to crates.io; the repo keeps the rest.
+exclude = [".github/", "deny.toml", "CONTRIBUTING.md", "SECURITY.md", ".gitignore"]
 
 [features]
 default = ["fast-curve25519"]

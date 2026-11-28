@@ -5,7 +5,7 @@ version is below 1.0, a minor release may include breaking changes, and they are
 
 ## [Unreleased]
 
-## [0.1.0] - unreleased
+## [0.1.0] - 2026-11-28
 
 First release.
 
