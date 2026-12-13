@@ -7,6 +7,10 @@ docs, the two `no_std` targets, MSRV 1.88 and `cargo deny`. The last two are
 skipped with a note when the 1.88 toolchain or cargo-deny isn't installed.
 It can't cover real boards or real networks: those are the release run below.
 
+CI runs it on every push to `main`: GitHub on its own runners, Forgejo on the
+owner's runner (label `host`), which picks jobs up only while it is running.
+A push made while that runner is down waits in Forgejo's queue.
+
 ## Push (owner's go-ahead each time)
 
 ```sh
