@@ -13,6 +13,8 @@ cargo build --target thumbv6m-none-eabi          # no_std check (Cortex-M0+)
 cargo build --target riscv32imc-unknown-none-elf # no_std check (RISC-V)
 ```
 
+Or run everything CI runs: `scripts/check`.
+
 The tests run two or three `Sessions` against each other with real WireGuard handshakes and encryption; no
 network or hardware is needed.
 

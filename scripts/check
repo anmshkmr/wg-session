@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# Builds, tests and lints wg-session; exits non-zero on the first failure.
+# The same checks as GitHub CI (.github/workflows/ci.yml), on this machine.
+#
+# Needs: a stable Rust toolchain with rustfmt and clippy, and the
+# thumbv6m-none-eabi and riscv32imc-unknown-none-elf targets.
+# Runs when installed, else says it skipped: the 1.88 toolchain (MSRV) and
+# cargo-deny (licenses, advisories; needs the network).
+# Can't cover: real boards and real networks (see docs/runbook.md).
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+step() { printf '\n== %s\n' "$*"; }
+
+step fmt
+cargo fmt --all --check
+step clippy
+cargo clippy --locked --all-targets -- -D warnings
+step test
+cargo test --locked
+step "test, no default features"
+cargo test --locked --no-default-features
+step docs
+RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps
+for target in thumbv6m-none-eabi riscv32imc-unknown-none-elf; do
+    step "no_std build: $target"
+    cargo build --locked --target "$target"
+done
+
+step "MSRV 1.88"
+if rustup run 1.88 rustc --version >/dev/null 2>&1; then
+    cargo +1.88 build --locked
+else
+    echo "skipped: no 1.88 toolchain (rustup toolchain install 1.88)"
+fi
+
+step cargo-deny
+if command -v cargo-deny >/dev/null; then
+    cargo deny --locked check
+else
+    echo "skipped: cargo-deny not installed (cargo install cargo-deny)"
+fi
+
+printf '\nall checks passed\n'

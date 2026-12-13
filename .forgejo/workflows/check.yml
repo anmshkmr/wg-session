@@ -1,0 +1,15 @@
+# Forgejo CI: scripts/check on the owner's Mac runner (label `host`; it runs
+# only while that runner is up). GitHub CI is .github/workflows/ci.yml.
+name: check
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  check:
+    runs-on: host
+    steps:
+      - uses: actions/checkout@v4
+      - run: scripts/check
