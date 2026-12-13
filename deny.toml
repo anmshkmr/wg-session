@@ -6,6 +6,13 @@ targets = ["x86_64-unknown-linux-gnu", "thumbv6m-none-eabi", "riscv32imc-unknown
 [advisories]
 version = 2
 yanked = "deny"
+ignore = [
+  # curve25519-dalek's AVX-512 backend (4.1.3 picks it only on nightly, on an AVX-512 CPU). We build on stable, mostly
+  # for microcontrollers, and x25519-dalek's x-only multiplication, all wirefeather uses, is unaffected. Every version
+  # through 5.0.0 is listed, so there is nothing to upgrade to yet; drop this when wirefeather moves to a fixed one.
+  # Ignored with the owner's approval, 2026-12-13.
+  { id = "RUSTSEC-2026-0620", reason = "AVX-512 backend only; stable builds and X25519 are unaffected" },
+]
 
 [licenses]
 version = 2
